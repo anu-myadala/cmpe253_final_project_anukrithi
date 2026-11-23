@@ -75,7 +75,7 @@ dashboard:                     ## demo: streamlit app over results/
 
 smoke:                         ## end-to-end check on a synthetic fixture (numbers are meaningless)
 	$(PY) src/make_fixture.py --year $(YEAR_TRAIN) --n 20000
-	$(PY) src/prepare.py --year $(YEAR_TRAIN) --raw data/raw/SYNTHETIC_fixture_$(YEAR_TRAIN).csv
+	$(PY) src/prepare.py --year $(YEAR_TRAIN) --raw data/raw/SYNTHETIC_fixture_$(YEAR_TRAIN).csv --tag synthetic
 	$(PY) src/baselines.py --year $(YEAR_TRAIN) --tag synthetic
 
 clean:

@@ -40,6 +40,52 @@ def image(name, caption=None, width=720):
         st.image(str(p), caption=caption, width=width)
 
 
+def quiet(name, **kw):
+    p = RESULTS / name
+    return pd.read_csv(p, **kw) if p.exists() else None
+
+
+def kpis(items):
+    """One row of headline numbers: (label, value, help text)."""
+    for col, (label, value, hint) in zip(st.columns(len(items)), items):
+        col.metric(label, value, help=hint)
+
+
+def finding(text):
+    st.markdown(f"<div style='border-left:4px solid #0EA5A4;background:rgba(14,165,164,0.08);padding:0.6rem 0.9rem;"
+                f"border-radius:4px;margin:0.2rem 0 0.9rem 0'><b>Key finding.</b> {text}</div>", unsafe_allow_html=True)
+
+
+def pp(x, digits=1):
+    return "n/a" if pd.isna(x) else f"{100 * x:+.{digits}f} pp"
+
+
+def gap_of(model, attr, group, col="gap_selection_rate", suffix=""):
+    d = quiet(f"fairness_{model}_{attr}{suffix}.csv")
+    if d is None or not (d.group == group).any():
+        return np.nan
+    return float(d.loc[d.group == group, col].iloc[0])
+
+
+BLACK, HISP = "Black or African American", "Hispanic or Latino"
+BAND_COLORS = {"Low": "#7BC47F", "Medium": "#F2C94C", "High": "#F2994A", "Critical": "#D64545"}
+
+
+def band(score):
+    return "Low" if score <= 5 else "Medium" if score <= 10 else "High" if score <= 15 else "Critical"
+
+
+def risk_matrix(rr, lcol, icol, title):
+    grid = pd.DataFrame([(l, i, band(l * i)) for l in range(1, 6) for i in range(1, 6)], columns=["L", "I", "band"])
+    ids = rr.groupby([lcol, icol])["id"].apply(lambda v: " ".join(v)).reset_index().rename(columns={lcol: "L", icol: "I", "id": "ids"})
+    base = alt.Chart(grid).mark_rect(stroke="white", strokeWidth=2).encode(
+        x=alt.X("I:O", title="Impact", axis=alt.Axis(labelAngle=0)), y=alt.Y("L:O", title="Likelihood", sort="descending"),
+        color=alt.Color("band:N", scale=alt.Scale(domain=list(BAND_COLORS), range=list(BAND_COLORS.values())), legend=alt.Legend(title=None, orient="bottom")),
+        opacity=alt.value(0.55))
+    text = alt.Chart(ids).mark_text(fontWeight="bold", fontSize=12, color="#0B1F33").encode(x="I:O", y=alt.Y("L:O", sort="descending"), text="ids:N")
+    return (base + text).properties(title=title, height=alt.Step(52))
+
+
 def gap_chart(rep, metric, title):
     d = rep[rep[f"gap_{metric}"].notna()].copy()
     d["gap"] = 100 * d[f"gap_{metric}"]; d["lo"] = 100 * d[f"ci_lo_{metric}"]; d["hi"] = 100 * d[f"ci_hi_{metric}"]
@@ -63,12 +109,28 @@ tabs = st.tabs(["Overview", "Fairness", "Interventions", "Explainability", "Robu
 
 # ---------------------------------------------------------------- Overview
 with tabs[0]:
+    b0 = quiet("baseline_overall.csv"); f0 = quiet(f"funnel_{CFG['years']['train_test']}.csv")
+    if b0 is not None and f0 is not None:
+        auc = b0.set_index("model")["auc"]
+        kpis([("Applications in cohort", f"{int(f0.rows.iloc[-1]):,}", "California conventional home-purchase applications after all cohort filters"),
+              ("Approval rate", f"{100 * b0.base_rate.iloc[0]:.1f}%", "Share originated on the test split (the label is the lender's decision)"),
+              ("LightGBM AUC", f"{auc['lightgbm']:.3f}", "Leakage-free test split"),
+              ("Logistic regression AUC", f"{auc['logistic_regression']:.3f}", "Leakage-free test split"),
+              ("Black-White selection gap", pp(gap_of("lightgbm", "derived_race", BLACK)), "LightGBM, test split; negative = approved less often than White applicants"),
+              ("Hispanic selection gap", pp(gap_of("lightgbm", "derived_ethnicity", HISP)), "LightGBM, test split; vs Not Hispanic or Latino")])
+        air_b = gap_of("lightgbm", "derived_race", BLACK, "adverse_impact_ratio"); air_h = gap_of("lightgbm", "derived_ethnicity", HISP, "adverse_impact_ratio")
+        finding(f"Both groups pass the 80% rule (adverse-impact ratio {air_b:.3f} and {air_h:.3f}), yet both selection gaps are statistically "
+                "different from zero. Passing a screening ratio is not the same as having no gap, so every tab here reports gaps with confidence intervals.")
     c1, c2 = st.columns([1, 1])
     with c1:
         st.subheader("Cohort funnel")
         f = load(f"funnel_{CFG['years']['train_test']}.csv")
         if f is not None:
-            st.dataframe(f, hide_index=True, width="stretch")
+            st.altair_chart(alt.Chart(f).mark_bar(color="#0EA5A4").encode(
+                x=alt.X("rows:Q", title="rows remaining"), y=alt.Y("step:N", sort=None, title=None, axis=alt.Axis(labelLimit=260)),
+                tooltip=["step", alt.Tooltip("rows:Q", format=",")]).properties(height=280), width="stretch")
+            with st.expander("Funnel table"):
+                st.dataframe(f, hide_index=True, width="stretch")
         st.subheader("Baselines on the untouched test split")
         b = load("baseline_overall.csv")
         if b is not None:
@@ -108,6 +170,14 @@ with tabs[1]:
 with tabs[2]:
     s = load("ablation_summary.csv")
     if s is not None:
+        lg = s[s.model == "lightgbm"].set_index("variant")
+        kpis([("Baseline Black-White gap", pp(lg.loc["baseline", "gap_selection_rate_Black"]), "LightGBM selection-rate gap"),
+              ("After reweighing", pp(lg.loc["reweighing", "gap_selection_rate_Black"]), "Pre-processing; group used in training only"),
+              ("After equalized-odds thresholds", pp(lg.loc["eo_postprocess", "gap_selection_rate_Black"]), "Post-processing; needs race at decision time"),
+              ("After reductions", pp(lg.loc["reductions", "gap_selection_rate_Black"]), f"In-processing; AUC falls to {lg.loc['reductions', 'auc']:.3f}"),
+              ("With tract proxies", pp(lg.loc["proxy_features", "gap_selection_rate_Black"]), f"AUC rises to {lg.loc['proxy_features', 'auc']:.3f} but the gap widens")])
+        finding("No intervention is free. Reweighing barely moves the gap, equalized-odds thresholds need race at decision time, "
+                "and reductions shrink the gap by approving almost everyone and losing accuracy.")
         show = s[["model", "variant", "uses_group_in_training", "uses_group_at_decision", "auc", "accuracy", "balanced_accuracy", "selection_rate",
                   "gap_selection_rate_Black", "ci_lo_selection_rate_Black", "ci_hi_selection_rate_Black", "gap_tpr_Black", "gap_fpr_Black", "air_Black",
                   "gap_selection_rate_Hispanic", "gap_tpr_Hispanic", "gap_selection_rate_Female", "mcnemar_p_vs_baseline", "delta_accuracy_vs_baseline"]]
@@ -149,6 +219,18 @@ with tabs[3]:
 
 # ---------------------------------------------------------------- Robustness
 with tabs[4]:
+    n0 = quiet("robustness_noise.csv"); g0 = quiet("robustness_gaming.csv")
+    if n0 is not None and g0 is not None:
+        fl = n0[(n0.perturbation == "gaussian_numeric_sd_units") & (n0.level == 0.05)].set_index("model")["flip_rate"]
+        gm10 = g0[(g0.change.str.strip() == "+10 %")]
+        mv = gm10[gm10.dti_handling.str.contains("moved")].set_index("model")["flipped_to_approve_share"]
+        fx = gm10[gm10.dti_handling.str.contains("fixed")].set_index("model")["flipped_to_approve_share"]
+        kpis([("LightGBM flips, 0.05 SD noise", f"{100 * fl['lightgbm']:.1f}%", "Share of decisions that change under small Gaussian noise on numeric inputs"),
+              ("Logistic regression flips, 0.05 SD noise", f"{100 * fl['logistic_regression']:.1f}%", "Same test on the linear model"),
+              ("Income +10%, DTI moves (LightGBM)", f"{100 * mv['lightgbm']:.1f}%", "Share of model denials that flip to approve"),
+              ("Income +10%, DTI fixed (LightGBM)", f"{100 * fx['lightgbm']:.1f}%", "Same manipulation when the DTI bin is verified and held fixed")])
+        finding("The more accurate model is the more brittle one. LightGBM changes its decision under noise that the logistic model ignores, "
+                "and over-stating income works mainly because it also moves the DTI bin. See the Hardening tab for the fix.")
     c1, c2 = st.columns([1, 1])
     with c1:
         st.subheader("Input-noise perturbation")
@@ -173,6 +255,22 @@ with tabs[4]:
 
 # ---------------------------------------------------------------- Privacy
 with tabs[5]:
+    mi0 = quiet("privacy_mi.csv"); g0 = quiet("privacy_dp_grid.csv"); u0 = quiet("privacy_uniqueness.csv")
+    if mi0 is not None and g0 is not None and u0 is not None:
+        base_auc = float(g0.loc[np.isinf(g0.epsilon), "auc_mean"].iloc[0]); e2 = float(g0.loc[g0.epsilon == 2.0, "auc_mean"].iloc[0])
+        kpis([("Highest attack AUC", f"{mi0.attack_auc.max():.3f}", "Membership inference; 0.5 means the attacker is guessing"),
+              ("AUC cost of DP at epsilon = 2", f"{e2 - base_auc:+.3f}", f"DP-SGD logistic regression {e2:.3f} vs non-private {base_auc:.3f}"),
+              ("Rows unique on 5 public fields", f"{100 * u0.share_unique.iloc[1]:.0f}%", "county + loan amount + income + age + sex")])
+        finding("The models leak very little about who was in the training set, and differential privacy is cheap here. "
+                "The larger privacy risk is the public data itself: most rows are unique on a handful of fields.")
+        d_ = g0[~np.isinf(g0.epsilon)].copy(); d_["lo"] = d_.auc_mean - d_.auc_sd; d_["hi"] = d_.auc_mean + d_.auc_sd
+        line = alt.Chart(d_).mark_line(point=True, color="#0EA5A4").encode(
+            x=alt.X("epsilon:Q", scale=alt.Scale(type="log"), title="privacy budget epsilon (log scale; smaller = more private)"),
+            y=alt.Y("auc_mean:Q", scale=alt.Scale(zero=False), title="test AUC (mean of 3 seeds)"),
+            tooltip=["epsilon", alt.Tooltip("auc_mean:Q", format=".3f"), alt.Tooltip("auc_sd:Q", format=".3f")])
+        err = alt.Chart(d_).mark_errorbar(color="#0EA5A4").encode(x="epsilon:Q", y=alt.Y("lo:Q", title=""), y2="hi:Q")
+        ref = alt.Chart(pd.DataFrame({"y": [base_auc]})).mark_rule(strokeDash=[5, 4], color="#52606D").encode(y="y:Q")
+        st.altair_chart((line + err + ref).properties(height=260, title="Accuracy vs privacy budget (dashed line = non-private model)"), width="stretch")
     mi = load("privacy_mi.csv")
     if mi is not None:
         st.subheader("Membership-inference probes against the fitted baselines")
@@ -194,6 +292,18 @@ with tabs[5]:
 # ---------------------------------------------------------------- Drift
 with tabs[6]:
     d = load("drift_2024_to_2025.csv"); dp_ = load("drift_performance_2024_to_2025.csv")
+    if d is not None and dp_ is not None:
+        lg = dp_.set_index("model").loc["lightgbm"]
+        kpis([("Largest input PSI", f"{d.psi.max():.3f}", "Below 0.10 is conventionally read as stable"),
+              ("LightGBM AUC, 2024 to 2025", f"{lg.auc_2024_test:.3f} to {lg.auc_2025:.3f}", "Frozen model and threshold"),
+              ("Black-White gap, 2024 to 2025", f"{pp(gap_of('lightgbm', 'derived_race', BLACK))} to {pp(gap_of('lightgbm', 'derived_race', BLACK, suffix='_2025'))}", "Selection-rate gap"),
+              ("Hispanic gap, 2024 to 2025", f"{pp(gap_of('lightgbm', 'derived_ethnicity', HISP))} to {pp(gap_of('lightgbm', 'derived_ethnicity', HISP, suffix='_2025'))}", "Selection-rate gap")])
+        finding("Input drift looks negligible and headline AUC barely moves, but both fairness gaps widen in the later year. "
+                "Monitoring has to track subgroup gaps, not only PSI and AUC.")
+        st.altair_chart(alt.Chart(d).mark_bar(color="#0EA5A4").encode(
+            x=alt.X("psi:Q", title="population stability index (0.10 = common alert level)", scale=alt.Scale(domain=[0, 0.11])),
+            y=alt.Y("feature:N", sort="-x", title=None, axis=alt.Axis(labelLimit=220)), tooltip=["feature", "psi", "ks"]).properties(height=240)
+            + alt.Chart(pd.DataFrame({"x": [0.1]})).mark_rule(strokeDash=[5, 4], color="#D64545").encode(x="x:Q"), width="stretch")
     if d is not None:
         st.subheader("PSI / KS, 2024 training deciles vs 2025"); st.dataframe(d.round(4), hide_index=True, width="stretch")
     if dp_ is not None:
@@ -287,6 +397,17 @@ with tabs[9]:
     st.caption("10 different split seeds (mean and 95% t-interval), DeLong AUC test, Holm / Benjamini-Hochberg correction of every gap test, "
                "and a lender-holdout split where no test lender was seen in training.")
     rs = load("rigor_repeated_summary.csv")
+    mt0 = quiet("rigor_multiple_testing.csv"); lh0 = quiet("rigor_lender_holdout.csv")
+    if rs is not None and mt0 is not None and lh0 is not None:
+        r = rs[rs.model == "lightgbm"].set_index("metric")
+        lho = lh0[(lh0.model == "lightgbm") & lh0.split.str.startswith("lender")].iloc[0]
+        kpis([("LightGBM AUC, 10 seeds", f"{r.loc['auc', 'mean']:.3f} ± {r.loc['auc', 'sd']:.3f}", "Mean ± SD over 10 split seeds"),
+              ("Black-White gap, 10 seeds", pp(r.loc["Black_sel_gap", "mean"]), f"95% CI {pp(r.loc['Black_sel_gap', 'ci_lo'])} to {pp(r.loc['Black_sel_gap', 'ci_hi'])}"),
+              ("Hispanic gap, 10 seeds", pp(r.loc["Hispanic_sel_gap", "mean"]), f"95% CI {pp(r.loc['Hispanic_sel_gap', 'ci_lo'])} to {pp(r.loc['Hispanic_sel_gap', 'ci_hi'])}"),
+              ("AUC on unseen lenders", f"{lho.auc:.3f}", f"{int(lho.n_test_lenders)} lenders held out entirely"),
+              ("Gap tests surviving Holm", f"{int(mt0.sig_holm.sum())} of {len(mt0)}", f"{int(mt0.sig_raw.sum())} significant before correction, {int(mt0.sig_bh.sum())} under Benjamini-Hochberg")])
+        finding("The two headline gaps are not an artefact of one lucky split: their intervals exclude zero across 10 seeds. "
+                "About half of the individually significant gap tests do not survive Holm correction, so isolated small gaps should not be over-read.")
     if rs is not None:
         st.subheader("Across 10 split seeds")
         st.dataframe(rs[rs.metric.isin(["auc", "balanced_accuracy", "Black_sel_gap", "Hispanic_sel_gap", "Black_tpr_gap", "Hispanic_tpr_gap"])].round(4),
@@ -306,14 +427,37 @@ with tabs[9]:
 with tabs[10]:
     st.caption("In-processing (Zhang et al. 2018): the logistic model trains against an adversary that tries to recover whether the applicant is "
                "Black or Hispanic from its score; race is used only in training, never at decision time.")
-    image("adv_debias.png")
     ad = load("adv_debias.csv")
+    if ad is not None:
+        a0 = ad[ad.alpha == 0].iloc[0]; a2 = ad[ad.alpha == 2].iloc[0]
+        kpis([("Hispanic TPR gap, alpha 0 to 2", f"{pp(a0.Hispanic_tpr_gap, 2)} to {pp(a2.Hispanic_tpr_gap, 2)}", "Equal-opportunity gap vs Not Hispanic"),
+              ("AUC, alpha 0 to 2", f"{a0.auc:.3f} to {a2.auc:.3f}", "Cost of removing group information from the score"),
+              ("Adversary AUC, alpha 0 to 2", f"{a0.adversary_auc_test:.3f} to {a2.adversary_auc_test:.3f}", "0.5 = the score carries no information about group beyond the label")])
+        finding("At alpha = 2 the adversary can no longer recover group from the score and the Hispanic equal-opportunity gap closes, "
+                "for about 0.013 AUC. Unlike threshold post-processing, race is never needed at decision time.")
+    image("adv_debias.png")
     if ad is not None:
         st.dataframe(ad.round(4), hide_index=True, width="stretch")
 
 # ---------------------------------------------------------------- Human + AI
 with tabs[11]:
     st.caption("Calibration by group, and a human-in-the-loop policy: the model abstains on the applications closest to its threshold.")
+    hr = quiet("human_ai_routing.csv"); hc = quiet("human_ai_calibration.csv")
+    if hr is not None and hc is not None:
+        m_ = MODELS[st.selectbox("Model", list(MODELS), key="hmodel")]
+        cov = st.select_slider("Share of applications decided automatically", options=[1.0, 0.95, 0.9, 0.8, 0.7, 0.6, 0.5], value=0.9, format_func=lambda v: f"{100 * v:.0f}%")
+        row = hr[(hr.model == m_) & (hr.coverage == cov)].iloc[0]; full = hr[(hr.model == m_) & (hr.coverage == 1.0)].iloc[0]
+        ece = hc[hc.model == m_].set_index("group")["ece_raw"]
+        kpis([("Error rate on automated cases", f"{100 * row.error_rate_automated:.1f}%", f"{100 * full.error_rate_automated:.1f}% with no human review"),
+              ("Hispanic applicants sent to review", f"{100 * row['routed_share_Hispanic']:.1f}%", f"Not Hispanic: {100 * row['routed_share_Not Hispanic']:.1f}%"),
+              ("Black applicants sent to review", f"{100 * row['routed_share_Black']:.1f}%", f"White: {100 * row['routed_share_White']:.1f}%"),
+              ("Calibration error, Black vs all", f"{ece['Black']:.3f} vs {ece['all']:.3f}", "Expected calibration error, 10 bins")])
+        finding("Sending uncertain cases to a human lowers the error rate, but the review queue is not evenly shared: Hispanic and Black applicants "
+                "are routed more often. Review workload and turnaround should be tracked by group.")
+        rt = pd.DataFrame({"group": [c.replace("routed_share_", "") for c in hr.columns if c.startswith("routed_share_")],
+                           "routed": [100 * row[c] for c in hr.columns if c.startswith("routed_share_")]})
+        st.altair_chart(alt.Chart(rt).mark_bar(color="#0EA5A4").encode(x=alt.X("routed:Q", title="routed to human review (%)"),
+                        y=alt.Y("group:N", sort="-x", title=None), tooltip=["group", alt.Tooltip("routed:Q", format=".1f")]).properties(height=230), width="stretch")
     image("human_ai_reliability.png"); image("human_ai_routing.png")
     for f in ["human_ai_calibration.csv", "human_ai_routing.csv"]:
         d = load(f)
@@ -323,8 +467,17 @@ with tabs[11]:
 # ---------------------------------------------------------------- Recourse
 with tabs[12]:
     st.caption("Cheapest actionable change (income up, loan amount down, DTI bin down) that turns each denial into an approval, by group.")
-    image("recourse_cost.png")
     rc = load("recourse_by_group.csv")
+    if rc is not None:
+        lg = rc[rc.model == "lightgbm"].set_index("group")
+        gb = lg.loc["GAP Black - White"]; gh = lg.loc["GAP Hispanic - Not Hispanic"]
+        kpis([("Denials with a feasible path (White)", f"{100 * lg.loc['White', 'feasible_share']:.1f}%", "LightGBM; within +30% income, -30% loan amount, 2 DTI bins"),
+              ("Denials with a feasible path (Black)", f"{100 * lg.loc['Black', 'feasible_share']:.1f}%", "LightGBM"),
+              ("Black-White cost gap", f"{gb.mean_cost_if_feasible:+.2f}", f"Bootstrap 95% CI {gb.cost_gap_ci_lo:+.2f} to {gb.cost_gap_ci_hi:+.2f}"),
+              ("Hispanic-Not Hispanic cost gap", f"{gh.mean_cost_if_feasible:+.2f}", f"Bootstrap 95% CI {gh.cost_gap_ci_lo:+.2f} to {gh.cost_gap_ci_hi:+.2f}")])
+        finding("Most model denials can be reversed by a realistic change, and the effort needed is about the same for every group: "
+                "both cost-gap intervals include zero.")
+    image("recourse_cost.png")
     if rc is not None:
         st.dataframe(rc.round(3), hide_index=True, width="stretch")
 
@@ -332,8 +485,15 @@ with tabs[12]:
 with tabs[13]:
     st.caption("LightGBM's decisions flipped under small input errors because it keyed on exact values (360-month term, 80% CLTV). "
                "Monotone constraints, regularisation and noise augmentation fix most of it.")
-    image("hardening.png")
     hd = load("hardening.csv")
+    if hd is not None:
+        h0 = hd.iloc[0]; h3 = hd.iloc[-1]
+        kpis([("Flips under ±5% input error", f"{100 * h0.flip_realistic_5pct:.1f}% to {100 * h3.flip_realistic_5pct:.1f}%", "Baseline LightGBM to hardened H3"),
+              ("Gaming success (income +10%)", f"{100 * h0.gaming_income_plus10_dti_fixed:.1f}% to {100 * h3.gaming_income_plus10_dti_fixed:.1f}%", "Share of denials flipped, DTI bin held fixed"),
+              ("AUC", f"{h0.auc:.3f} to {h3.auc:.3f}", f"DeLong p = {h3.delong_p_vs_baseline:.2f}: not a significant loss"),
+              ("Black-White gap", f"{pp(h0.Black_sel_gap)} to {pp(h3.Black_sel_gap)}", "Hardening does not change the fairness picture")])
+        finding("Monotone constraints, stronger regularisation and noise augmentation remove most of the brittleness at no significant cost in AUC.")
+    image("hardening.png")
     if hd is not None:
         st.dataframe(hd.round(4), hide_index=True, width="stretch")
 
@@ -343,6 +503,12 @@ with tabs[14]:
                "and proposed residual scores (1-5 Low, 6-10 Medium, 11-15 High, 16-25 Critical).")
     rr = load("risk_register_measured.csv")
     if rr is not None:
+        order = ["Critical", "High", "Medium", "Low"]
+        ini = rr.band_initial.value_counts(); res = rr.band_residual_proposed.value_counts()
+        kpis([(f"{b_} risks", f"{int(ini.get(b_, 0))} to {int(res.get(b_, 0))}", "Initial to residual, after the tested controls") for b_ in order])
+        c1, c2 = st.columns(2)
+        c1.altair_chart(risk_matrix(rr, "L_initial", "I_initial", "Initial risk"), width="stretch")
+        c2.altair_chart(risk_matrix(rr, "L_residual_proposed", "I_residual_proposed", "Residual risk after controls"), width="stretch")
         st.dataframe(rr, hide_index=True, width="stretch")
 
 # ---------------------------------------------------------------- Model card

@@ -14,14 +14,14 @@ python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\
 pip install -r requirements.txt                        # pinned versions
 make download        # 1. pull the 2024 and 2025 CSVs from the CFPB Data Browser API (state-wide, minutes)
 make all             # 2. every stage in order (prepare ... risk register -> docs), about 20 minutes on a 2-core machine
-make dashboard       # 4. demo: streamlit app over results/ (plus a what-if scorer)
+make dashboard       # 3. demo: streamlit app over results/ (plus a what-if scorer)
 ```
 
 Tested with Python 3.13 (Nov 2026 rerun; every table except the fairlearn reductions rows is identical to the October run).
 The download goes through `curl` because the API redirects to a cached file and rejects Python's default client.
 
 A `Dockerfile` is included for a containerised run (see its header for the commands).
-`make all` takes about 15 minutes on a 2-core laptop; the slow step is the exponentiated-gradient
+The slow step in `make all` is the exponentiated-gradient
 reduction for LightGBM. Each stage can be run alone (`make ablations`, ...). Every run writes a
 `results/run_log*.json` with the config snapshot, package versions, split sizes and timings; the seed
 (42) is fixed in `config.yaml`, which is the single source of truth for every knob.
@@ -29,7 +29,27 @@ reduction for LightGBM. Each stage can be run alone (`make ablations`, ...). Eve
 The HMDA Data Browser API accepts at most two filter criteria, so the download uses home-purchase +
 originated/denied and `prepare.py` applies the conventional-loan and other cohort rules locally.
 
-Smoke test without the real data (numbers are meaningless, never report them): `make smoke`.
+Smoke test without the real data (numbers are meaningless, never report them): `make smoke`. It writes
+`*_synthetic` files only, so the real cohort and results are never overwritten.
+
+## Key results (2024 test split unless noted; every number is in `results/`)
+
+| Question | Result | Where |
+|---|---|---|
+| Was the first baseline valid? | No. Two HMDA reporting fields leaked the label: LightGBM AUC 0.867 before the audit, 0.803 after | `leakage_audit_2024.csv` |
+| Which model is better? | LightGBM 0.803 vs logistic regression 0.777 AUC (DeLong p = 6e-14) | `baseline_overall.csv`, `rigor_delong.csv` |
+| Are there fairness gaps? | Yes. LightGBM selection gap: Black-White -4.6 pp [-6.8, -2.3], Hispanic -5.4 pp [-6.3, -4.5]; both pass the 80 % rule (AIR 0.950, 0.942) | `fairness_lightgbm_*.csv` |
+| Are the gaps stable? | Over 10 split seeds: -5.6 pp [-6.1, -5.0] and -5.2 pp [-5.5, -4.9]; 30 of 128 gap tests survive Holm | `rigor_*.csv` |
+| Does mitigation help? | Reweighing -4.0 pp; equalized-odds thresholds -1.6 pp (needs race at decision time); reductions -1.4 pp at AUC 0.700 | `ablation_summary.csv` |
+| Do tract proxies matter? | Race recoverability 0.669 -> 0.766 AUC; Black-White gap -4.6 -> -5.8 pp | `proxy_recoverability.csv` |
+| What does privacy cost? | DP-SGD at epsilon = 2: AUC 0.765 vs 0.775; membership-inference AUC at most 0.524; 92 % of rows unique on five public fields | `privacy_*.csv` |
+| Are explanations reliable? | SHAP rank stability 0.957, faithful under deletion; SHAP and LIME agree on the top reason for 30 % of denials | `explain_*.csv`, `xai_lime_summary.csv` |
+| Is the model robust? | 2025: PSI <= 0.016 but gaps widen to -5.7 / -6.4 pp. Hardened LightGBM cuts flips under +/-5 % input error from 7.2 % to 1.3 % at AUC 0.800 | `drift_*.csv`, `hardening.csv` |
+| Who gets human review, and is recourse equal? | At 90 % automation 15.0 % of Hispanic vs 8.5 % of non-Hispanic applicants are routed; 87-88 % of denials have a feasible recourse path with no significant cost gap by race | `human_ai_routing.csv`, `recourse_by_group.csv` |
+
+![Black-White gaps per intervention](results/ablation_gaps.png)
+
+The model card (`docs/model_card.md`) and datasheet (`docs/datasheet.md`) are generated from the same files.
 
 ## What each stage measures
 

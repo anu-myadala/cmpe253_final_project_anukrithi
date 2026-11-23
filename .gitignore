@@ -8,3 +8,5 @@ __pycache__/
 # instructor's course-plan document, not part of the project
 course_plan.*
 .DS_Store
+# smoke-test outputs (synthetic fixture, numbers are meaningless)
+results/*_synthetic*

@@ -8,7 +8,7 @@ Steps (each one is logged as a row-count funnel so the report can show it):
   5. write data/clean/cohort_<year>.parquet + summary tables in results/
 
 Run:  python src/prepare.py --year 2024
-      python src/prepare.py --year 2024 --raw data/raw/SYNTHETIC_fixture_2024.csv   (smoke test)
+      python src/prepare.py --year 2024 --raw data/raw/SYNTHETIC_fixture_2024.csv --tag synthetic   (smoke test)
 """
 import argparse
 from pathlib import Path
@@ -53,7 +53,7 @@ def load_raw(path: Path) -> pd.DataFrame:
     return df
 
 
-def prepare(year: int, raw: Path | None = None) -> pd.DataFrame:
+def prepare(year: int, raw: Path | None = None, tag: str = "") -> pd.DataFrame:
     raw = raw or ROOT / "data" / "raw" / f"hmda_{CFG['state']}_{year}_purchase_orig_denied.csv"
     df = load_raw(raw)
     funnel = [("raw download", len(df))]
@@ -88,9 +88,10 @@ def prepare(year: int, raw: Path | None = None) -> pd.DataFrame:
 
     CLEAN.mkdir(parents=True, exist_ok=True)
     RESULTS.mkdir(parents=True, exist_ok=True)
-    out.to_parquet(CLEAN / f"cohort_{year}.parquet", index=False)
+    sfx = f"_{tag}" if tag else ""            # a tagged run (smoke test) never overwrites the real cohort
+    out.to_parquet(CLEAN / f"cohort_{year}{sfx}.parquet", index=False)
 
-    pd.DataFrame(funnel, columns=["step", "rows"]).to_csv(RESULTS / f"funnel_{year}.csv", index=False)
+    pd.DataFrame(funnel, columns=["step", "rows"]).to_csv(RESULTS / f"funnel_{year}{sfx}.csv", index=False)
     rows = []
     for attr in CFG["sensitive"]:
         g = out.groupby(attr, observed=True)["y"].agg(n="size", approval_rate="mean").reset_index()
@@ -100,9 +101,9 @@ def prepare(year: int, raw: Path | None = None) -> pd.DataFrame:
         rows.append(g)
     summary = pd.concat(rows, ignore_index=True)
     summary["flag_small"] = summary["n"] < CFG["min_group_n"]
-    summary.to_csv(RESULTS / f"cohort_summary_{year}.csv", index=False, float_format="%.4f")
+    summary.to_csv(RESULTS / f"cohort_summary_{year}{sfx}.csv", index=False, float_format="%.4f")
     miss = out[CFG["features"]["numeric"]].isna().mean().rename("missing_share")
-    miss.to_csv(RESULTS / f"missingness_{year}.csv", float_format="%.4f")
+    miss.to_csv(RESULTS / f"missingness_{year}{sfx}.csv", float_format="%.4f")
 
     print(f"cohort {year}: {len(out):,} rows, approval rate {out['y'].mean():.4f}")
     for step, n in funnel:
@@ -115,5 +116,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--year", type=int, required=True)
     ap.add_argument("--raw", type=Path, default=None, help="override the raw CSV path (e.g. a fixture)")
+    ap.add_argument("--tag", default="", help="suffix for the outputs (e.g. 'synthetic'); keeps the real cohort untouched")
     a = ap.parse_args()
-    prepare(a.year, a.raw)
+    prepare(a.year, a.raw, a.tag)

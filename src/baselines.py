@@ -83,12 +83,12 @@ def choose_threshold(p_val, y_val):
 def main(year, tag):
     seed = CFG["seed"]
     t0 = time.time()
-    df = pd.read_parquet(ROOT / "data" / "clean" / f"cohort_{year}.parquet")
+    suffix = f"_{tag}" if tag else ""
+    df = pd.read_parquet(ROOT / "data" / "clean" / f"cohort_{year}{suffix}.parquet")
     num, cat = feature_lists()
     X_cols = num + cat
     train, val, test = split(df, seed)
     RESULTS.mkdir(parents=True, exist_ok=True)
-    suffix = f"_{tag}" if tag else ""
 
     overall, curves, timings, thresholds = [], {}, {}, {}
     for name, model in make_models(num, cat, seed).items():
