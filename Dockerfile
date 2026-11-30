@@ -6,8 +6,8 @@
 FROM python:3.11-slim
 RUN apt-get update && apt-get install -y --no-install-recommends make libgomp1 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-dp.txt ./
+RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir --no-deps -r requirements-dp.txt
 COPY config.yaml Makefile ./
 COPY src ./src
 COPY app ./app

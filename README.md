@@ -12,6 +12,7 @@ data; no live system is touched. Sensitive attributes are evaluation-only, never
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt                        # pinned versions
+pip install --no-deps -r requirements-dp.txt           # privacy accountant, kept apart (its typing-extensions pin clashes with streamlit)
 make download        # 1. pull the 2024 and 2025 CSVs from the CFPB Data Browser API (state-wide, minutes)
 make all             # 2. every stage in order (prepare ... risk register -> docs), about 20 minutes on a 2-core machine
 make dashboard       # 3. demo: streamlit app over results/ (plus a what-if scorer)

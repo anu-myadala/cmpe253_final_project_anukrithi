@@ -1,0 +1,4 @@
+# Installed with --no-deps after requirements.txt (make setup does both steps).
+# dp-accounting 0.7.0 pins typing-extensions~=4.9.0, which streamlit 1.65 rejects, so pip cannot
+# resolve the two in one pass. Only the RDP accountant in src/dp_pilot.py uses this package.
+dp-accounting==0.7.0

@@ -7,9 +7,13 @@ pyarrow==25.0.1
 scipy==1.17.1
 matplotlib==3.10.9
 PyYAML==6.0.3
-dp-accounting==0.7.0
 fairlearn==0.15.0
 shap==0.54.1
 streamlit==1.65.0
 altair==6.3.0
 lime==0.2.0.1
+# dp-accounting's own dependencies (the package itself is in requirements-dp.txt, see the note there)
+absl-py>=1.0,<3
+attrs>=22,<24
+dm-tree~=0.1.8
+mpmath~=1.2

@@ -11,6 +11,7 @@ all: prepare audit baselines drift dp ablations explain robustness privacy extra
 
 setup:
 	$(PY) -m pip install -r requirements.txt
+	$(PY) -m pip install --no-deps -r requirements-dp.txt
 
 download:                      ## pull the two state-wide CSVs from the CFPB Data Browser API (minutes)
 	$(PY) src/download_hmda.py
